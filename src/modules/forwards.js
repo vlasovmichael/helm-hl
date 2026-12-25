@@ -9,8 +9,8 @@
 import { join } from "node:path";
 import { readFileSync, statSync } from "node:fs";
 import { resolveStageBranch } from "../../tools/hypothesisStages.mjs";
-import { getVenueSnapshots } from "../core/database.js";
-import { PREREG_AT as WEEKEND_PREREG_AT, buildEvents as weekendEvents } from "../../tools/weekendFade.mjs";
+import { iterateVenueSnapshots, latestVenueSnapshotTs } from "../core/database.js";
+import { PREREG_AT as WEEKEND_PREREG_AT, UNIVERSE as WEEKEND_UNIVERSE, buildEvents as weekendEvents } from "../../tools/weekendFade.mjs";
 
 const HOUR = 3_600_000;
 const DAY = 86_400_000;
@@ -42,8 +42,8 @@ export const FORWARDS = [
   {
     // Стоп-правило — 20 выходных с предзаявки и 40 событий: выходные идут гейтом дней.
     id: "hip3-weekend-overshoot-2026-09", label: "HIP-3 weekend overshoot",
-    rows: () => weekendEvents(getVenueSnapshots(WEEKEND_PREREG_AT - 7 * DAY)),
-    latest: () => getVenueSnapshots(Date.now() - DAY).at(-1)?.ts ?? null,
+    rows: () => weekendEvents(iterateVenueSnapshots(WEEKEND_PREREG_AT - 7 * DAY, Object.keys(WEEKEND_UNIVERSE))),
+    latest: latestVenueSnapshotTs,
     target: 40, unit: "events", tField: "t", startedISO: "2026-09-23", minDaysRunning: 140,
     maxSilentHours: 3, evalCommand: ["tools/weekendFade.mjs"],
   },

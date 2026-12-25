@@ -1015,6 +1015,24 @@ export function getVenueSnapshots(sinceMs = 0) {
     .all(Number(sinceMs) || 0);
 }
 
+/**
+ * Снимки выбранных рынков («dex:coin») построчно, без загрузки таблицы в память.
+ * Не заменять на getVenueSnapshots: вся таблица не влезает в лимит контейнера.
+ */
+export function iterateVenueSnapshots(sinceMs, markets) {
+  const slots = markets.map(() => '?').join(',');
+  return getDb()
+    .prepare(`SELECT ts, dex, coin, mid, spread_bp FROM venue_snapshots
+      WHERE ts >= ? AND (CASE WHEN instr(coin, ':') > 0 THEN coin ELSE dex || ':' || coin END) IN (${slots})
+      ORDER BY ts ASC`)
+    .iterate(Number(sinceMs) || 0, ...markets);
+}
+
+/** Время последнего снимка площадок или null. */
+export function latestVenueSnapshotTs() {
+  return getDb().prepare('SELECT MAX(ts) AS ts FROM venue_snapshots').get().ts;
+}
+
 /** Журнал сигналов, свежие сверху. */
 export function getTgSignals(limit = 100) {
   return getDb()

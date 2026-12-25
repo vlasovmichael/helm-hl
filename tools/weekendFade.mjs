@@ -215,9 +215,9 @@ export function evaluate(events) {
 
 const runDirectly = process.argv[1] && process.argv[1].endsWith("weekendFade.mjs");
 if (runDirectly) {
-  const { initDB, getVenueSnapshots } = await import("../src/core/database.js");
+  const { initDB, iterateVenueSnapshots } = await import("../src/core/database.js");
   initDB();
-  const events = buildEvents(getVenueSnapshots(PREREG_AT - 7 * DAY));
+  const events = buildEvents(iterateVenueSnapshots(PREREG_AT - 7 * DAY, Object.keys(UNIVERSE)));
   const stop = stopRuleMet(events);
   console.log(`выходных с предзаявки ${stop.weekends}/${RULE.minWeekends}, событий ${stop.events}/${RULE.minEvents}`);
   if (process.argv.includes("--count")) process.exit(0);
