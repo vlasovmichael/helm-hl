@@ -36,7 +36,7 @@ import { computeStopDistPct } from "../../../app/adoptReconcile.js";
 import { HL_PRIORITY } from "../../../core/hlClient.js";
 import { getLastDailyRiskStatus } from "../../dailyRisk.js";
 import { computeTradesToday, computeCooldown } from "../../tradeGuards.js";
-import { getHistorySince, getActiveAdoptPositions, getActivePosition } from "../../../core/database.js";
+import { getArchivedHistorySince, getHistorySince, getActiveAdoptPositions, getActivePosition } from "../../../core/database.js";
 import { getUniverse } from "../../../core/universe.js";
 import { liveCoinSnapshot, MAKER_FEE_BP, TAKER_FEE_BP } from "./screen.js";
 import { stopSafeLeverage } from "../web/src/features/leverageMath.js";
@@ -124,7 +124,9 @@ function startOfDay(now) {
 function tradesTodayStatus(now = Date.now()) {
   const cap = config.trading.tradeBudgetEnabled ? config.trading.screenTradesPerDay : null;
   try {
-    const closed = getHistorySince(startOfDay(now)).filter((r) => r.mode === "PRODUCTION").length;
+    // Автоархивация переносит сделки дня из history в архив.
+    const since = startOfDay(now);
+    const closed = [...getHistorySince(since), ...getArchivedHistorySince(since)].filter((r) => r.mode === "PRODUCTION").length;
     const open = getActiveAdoptPositions().length + (getActivePosition() ? 1 : 0);
     return computeTradesToday({ closed, open, cap });
   } catch (err) {
@@ -547,10 +549,8 @@ export async function handleOpen(req, res) {
   try {
     if (b.orderType === "limit") {
       const px = formatHlPrice(b.limitPx, szDecimals);
-      const result = await retryWithBackoff(
-        () => placeLimit({ coin: b.coin, isBuy, sz, px, tif: "Alo", reduceOnly: false }),
-        { label: `ticket-open-limit-${b.coin}`, maxRetries: 2, baseDelayMs: 1000 },
-      );
+      // Не повторять вход: после таймаута ордер мог дойти, и повтор откроет позицию дважды.
+      const result = await placeLimit({ coin: b.coin, isBuy, sz, px, tif: "Alo", reduceOnly: false });
       const status = result?.response?.data?.statuses?.[0];
       if (typeof status === "string") throw new Error(status);
       if (status?.error) throw new Error(status.error);
@@ -568,10 +568,7 @@ export async function handleOpen(req, res) {
       });
     }
 
-    const result = await retryWithBackoff(
-      () => openMarket(b.coin, isBuy, sz, MARKET_SLIPPAGE),
-      { label: `ticket-open-market-${b.coin}`, maxRetries: 2, baseDelayMs: 1500 },
-    );
+    const result = await openMarket(b.coin, isBuy, sz, MARKET_SLIPPAGE);
     const fill = parseFillResponse(result, "OPEN");
     if (!fill.ok) throw new Error(fill.error || "exchange rejected");
     logger.info(

@@ -16,6 +16,8 @@
 import { config } from './config.js';
 import { logger } from './logger.js';
 
+const REQUEST_TIMEOUT_MS = 10_000;
+
 function authHeader() {
   const { user, pass } = config.mail;
   return `Basic ${Buffer.from(`${user}:${pass}`).toString('base64')}`;
@@ -39,6 +41,7 @@ async function ensureSubscriber() {
   try {
     const res = await fetch(`${listmonkUrl}/api/subscribers`, {
       method: 'POST',
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       headers: { 'Content-Type': 'application/json', Authorization: authHeader() },
       body: JSON.stringify({ email: to, name: to, status: 'enabled', lists: [] }),
     });
@@ -81,6 +84,7 @@ export async function sendMail({ subject, html } = {}) {
     if (from) body.from_email = from;
     const res = await fetch(`${listmonkUrl}/api/tx`, {
       method: 'POST',
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       headers: { 'Content-Type': 'application/json', Authorization: authHeader() },
       body: JSON.stringify(body),
     });

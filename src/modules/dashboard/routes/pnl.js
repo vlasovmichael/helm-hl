@@ -34,9 +34,12 @@ function periodBoundaries(now = Date.now()) {
   const d = new Date(now);
   d.setHours(0, 0, 0, 0);
   const todayStart = d.getTime();
+  // Не вычитать 24 часа: сутки перевода часов длиннее или короче.
+  d.setDate(d.getDate() - 1);
+  const yesterdayStart = d.getTime();
   return {
     today: { start: todayStart, end: now },
-    yesterday: { start: todayStart - 24 * 3600_000, end: todayStart },
+    yesterday: { start: yesterdayStart, end: todayStart },
     d7: { start: now - 7 * 24 * 3600_000, end: now },
     d30: { start: now - 30 * 24 * 3600_000, end: now },
     all: { start: 0, end: now },

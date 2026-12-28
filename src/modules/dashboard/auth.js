@@ -68,10 +68,17 @@ function parseCookies(req) {
 }
 
 function constantTimeStringEqual(a, b) {
-  if (a.length !== b.length) return false;
-  const bufA = Buffer.from(a);
-  const bufB = Buffer.from(b);
-  return crypto.timingSafeEqual(bufA, bufB);
+  const digest = (text) => crypto.createHash("sha256").update(text).digest();
+  return crypto.timingSafeEqual(digest(a), digest(b));
+}
+
+const LOGIN_WINDOW_MS = 15 * 60_000;
+const LOGIN_MAX_FAILURES = 10;
+const loginFailures = new Map(); // адрес → { count, resetAt }
+
+function failuresOf(address, now) {
+  for (const [key, entry] of loginFailures) if (entry.resetAt <= now) loginFailures.delete(key);
+  return loginFailures.get(address) ?? { count: 0, resetAt: now + LOGIN_WINDOW_MS };
 }
 
 export function isAuthenticated(req) {
@@ -109,21 +116,24 @@ export function handleLoginGet(req, res) {
 
 export function handleLoginPost(req, res) {
   if (!AUTH_ENABLED) return res.redirect(302, "/");
+  const address = req.socket?.remoteAddress ?? "";
+  const failures = failuresOf(address, Date.now());
+  if (failures.count >= LOGIN_MAX_FAILURES)
+    return res.status(429).json({ error: "Too many attempts. Try again later." });
   const user = (req.body?.user || "").toString();
   const pass = (req.body?.pass || "").toString();
-  const userOk =
-    user.length === AUTH_USER.length &&
-    constantTimeStringEqual(user, AUTH_USER);
-  const passOk =
-    pass.length === AUTH_PASS.length &&
-    constantTimeStringEqual(pass, AUTH_PASS);
-  if (!userOk || !passOk)
+  const userOk = constantTimeStringEqual(user, AUTH_USER);
+  const passOk = constantTimeStringEqual(pass, AUTH_PASS);
+  if (!userOk || !passOk) {
+    loginFailures.set(address, { ...failures, count: failures.count + 1 });
     return res.status(401).json({ error: "Invalid username or password." });
+  }
+  loginFailures.delete(address);
   const expiresAt = Date.now() + SESSION_MAX_AGE_SEC * 1000;
   const token = signSession(AUTH_USER, expiresAt);
   res.setHeader(
     "Set-Cookie",
-    `${SESSION_COOKIE}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${SESSION_MAX_AGE_SEC}`,
+    `${SESSION_COOKIE}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${SESSION_MAX_AGE_SEC}${req.headers["x-forwarded-proto"] === "https" ? "; Secure" : ""}`,
   );
   res.status(204).end();
 }

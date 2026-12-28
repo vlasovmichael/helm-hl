@@ -18,6 +18,7 @@ import { logger } from '../core/logger.js';
 import { sendMail, isMailEnabled } from '../core/mail.js';
 import { getAllRoundTrips } from './dashboard/routes/manualTrades.js';
 import { buildStrategiesPayload } from './dashboard/strategiesView.js';
+import { getFundingDeltas, sumFunding } from './funding.js';
 
 const DAY_MS = 86_400_000;
 
@@ -86,7 +87,9 @@ export async function buildDigestHtml(now = Date.now(), tripsOverride = null) {
   const nets = myTrades.map(tripNet);
   const wins = myTrades.filter((t) => tripNet(t) > 0);
   const losses = myTrades.filter((t) => tripNet(t) < 0);
-  const net = nets.reduce((s, v) => s + v, 0);
+  // Фандинг суток — в итог, как на дашборде; в превью с готовыми сделками его нет.
+  const funding = tripsOverride ? 0 : sumFunding(await getFundingDeltas(), { start: since, end: now });
+  const net = nets.reduce((s, v) => s + v, 0) + funding;
   const winPct = n ? Math.round((wins.length / n) * 100) : 0;
   const avgWin = wins.length ? wins.reduce((s, t) => s + tripNet(t), 0) / wins.length : 0;
   const avgLoss = losses.length ? Math.abs(losses.reduce((s, t) => s + tripNet(t), 0) / losses.length) : 0;

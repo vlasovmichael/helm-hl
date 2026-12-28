@@ -1064,11 +1064,12 @@ export function startDashboard() {
   });
 
   app.use(express.urlencoded({ extended: false, limit: "4kb" }));
+  app.use("/api/day-journal", express.json({ limit: "64kb" }));
   app.use(express.json({ limit: "4kb" }));
 
   // /api/health — публичный, до authGate, чтобы Docker HEALTHCHECK из контейнера
   // мог опрашивать без креденшалов. Возвращает 503 если tick молчит >2 мин или
-  // идёт shutdown — это сигнал оркестратору рестартить контейнер.
+  // идёт shutdown. Docker сам по unhealthy не рестартует: зависший тик ловит tickWatchdog.
   app.get("/api/health", handleHealth);
 
   app.use(authGate);
@@ -1323,6 +1324,7 @@ export function startDashboard() {
 
   server = app.listen(PORT, HOST, () => {
     logger.info(`[Dashboard] ✅ Listening on http://${HOST}:${PORT}`);
+    if (!AUTH_ENABLED) logger.warn('[Dashboard] вход без логина: DASHBOARD_USER и DASHBOARD_PASS не заданы');
   });
 
   wss = new WebSocketServer({ noServer: true });

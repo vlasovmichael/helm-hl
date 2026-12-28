@@ -598,7 +598,9 @@ export function initPnlInsights({ fmtTime } = {}) {
 
 // закрытии, если изменилась (плюс кнопка «Сохранить»).
 let dayModalEl = null;
-let dayModalState = { date: null, loadedNote: "" };
+let dayModalState = { date: null, loadedNote: "", ready: false };
+// Несохранённый текст по дням: сбой сохранения при закрытии окна не должен его терять.
+const unsavedNotes = new Map();
 
 const SOURCE_LABEL = { bot: "bot", adopted: "adopt", manual: "manual" };
 
@@ -642,12 +644,14 @@ function ensureDayModal() {
 
 async function openDayModal(date) {
   const el = ensureDayModal();
-  dayModalState = { date, loadedNote: "" };
+  dayModalState = { date, loadedNote: "", ready: false };
   el.querySelector("#day-modal-title").textContent = date;
   el.querySelector("#day-modal-summary").innerHTML = "";
   el.querySelector("#day-modal-trades").innerHTML =
     skeletonText(3);
-  el.querySelector("#day-modal-note").value = "";
+  const noteField = el.querySelector("#day-modal-note");
+  noteField.value = "";
+  noteField.disabled = true;
   el.querySelector("#day-modal-status").textContent = "";
   dialog.open(el, { onClose: () => saveDayNote(false) });
 
@@ -655,6 +659,7 @@ async function openDayModal(date) {
   try {
     data = await fetchJson(`/api/day-journal?date=${date}`);
   } catch {
+    if (dayModalState.date !== date) return;
     el.querySelector("#day-modal-trades").innerHTML =
       emptyState({ glyph: "danger", title: "Could not load the day", hint: "Reopen the day to try again." });
     return;
@@ -670,7 +675,10 @@ async function openDayModal(date) {
   el.querySelector("#day-modal-trades").innerHTML = renderDayTrades(data.trades || []);
 
   dayModalState.loadedNote = data.note || "";
-  el.querySelector("#day-modal-note").value = data.note || "";
+  dayModalState.ready = true;
+  noteField.disabled = false;
+  noteField.value = unsavedNotes.get(date) ?? dayModalState.loadedNote;
+  if (unsavedNotes.has(date)) flashStatus("Unsaved text restored");
 }
 
 function renderDayTrades(trades) {
@@ -696,17 +704,23 @@ function renderDayTrades(trades) {
 
 async function saveDayNote(explicit = false) {
   const el = dayModalEl;
-  if (!el || !dayModalState.date) return;
+  const opened = dayModalState;
+  // Без загруженной заметки поле пустое, и сохранение затёрло бы старый текст.
+  if (!el || !opened.date || !opened.ready) return;
+  const { date } = opened;
   const note = el.querySelector("#day-modal-note").value;
-  if (note === dayModalState.loadedNote) {
+  if (note === opened.loadedNote) {
+    unsavedNotes.delete(date);
     if (explicit) flashStatus("No changes");
     return;
   }
   try {
-    await postJson("/api/day-journal", { date: dayModalState.date, note });
-    dayModalState.loadedNote = note;
+    await postJson("/api/day-journal", { date, note });
+    opened.loadedNote = note;
+    unsavedNotes.delete(date);
     flashStatus("Saved");
   } catch {
+    unsavedNotes.set(date, note);
     flashStatus("Save error");
   }
 }
@@ -726,5 +740,5 @@ function closeDayModal() {
   // Автосейв заметки повешен на onClose диалога, поэтому здесь только закрытие.
   // Escape, замок прокрутки и возврат фокуса — тоже core/dialog.js.
   dialog.close(dayModalEl);
-  dayModalState.date = null;
+  dayModalState = { date: null, loadedNote: "", ready: false };
 }
