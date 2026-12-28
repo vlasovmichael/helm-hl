@@ -43,6 +43,12 @@ function loadConfig() {
     );
   }
 
+  // Ключ в env сам по себе не включает бой: нужна отдельная явная переменная.
+  const liveTrading = (process.env.LIVE_TRADING || 'false').toLowerCase() === 'true';
+  if (isProduction && !keyless && !liveTrading) {
+    throw new Error('Live trading requires LIVE_TRADING=true; set PAPER_TRADING=true for a virtual account. Refusing to start.');
+  }
+
   if (isProduction && !keyless && !agentPrivateKey) {
     console.warn(
       '⚠️  WARNING: Using HL_PRIVATE_KEY (main wallet) instead of HL_AGENT_PRIVATE_KEY (agent). ' +

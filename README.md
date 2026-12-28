@@ -152,6 +152,8 @@ Everything is environment variables; `.env.example` carries the full list with c
 | Variable | Default | What it controls |
 |----------|---------|------------------|
 | `PUBLIC_WALLET_ADDRESS` | — | Required. The account the bot reads and trades. |
+| `PAPER_TRADING` | `true` in `.env.example` | Virtual account on live prices; keys are ignored. |
+| `LIVE_TRADING` | `false` | Must be `true` for real orders; with a key but without it the bot refuses to start. |
 | `HL_AGENT_PRIVATE_KEY` | — | Agent wallet (recommended — it cannot withdraw). |
 | `ADOPT_ENABLED` | `true` | The nanny. Off means manual positions stay unprotected. |
 | `ADOPT_STOP_PCT` | `5` | Stop distance when ATR is unavailable. |
