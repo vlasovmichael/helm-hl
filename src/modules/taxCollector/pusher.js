@@ -5,16 +5,22 @@
 // Также можно гонять вручную: `node src/modules/taxCollector/pusher.js`.
 //
 // Retry policy:
-//   200 OK         → mark pushed_at
-//   4xx (не 401)   → poison pill, mark pushed_at + last_error, не ретраим
-//   401/5xx/network → leave pushed_at NULL, push_attempts++, ретрай в след. cron
+//   200 + status ok/duplicate → pushed_at
+//   400/413/422               → rejected_at + last_error, не ретраим, алерт
+//   остальное и сеть          → push_attempts++, ретрай в след. cron, алерт раз в сутки
 
 import axios from 'axios';
 import crypto from 'crypto';
 import { initDB, getRawDb } from '../../core/database.js';
 import { logger } from '../../core/logger.js';
+import { fireNtfy } from '../../core/ntfy.js';
 
 const BATCH = parseInt(process.env.TAX_PUSH_BATCH || '100', 10);
+const DELIVERED_STATUSES = new Set(['ok', 'duplicate']);
+const REJECTED_CODES = new Set([400, 413, 422]);
+const RETRY_ALERT_INTERVAL_MS = 24 * 3_600_000;
+
+let retryAlertedAt = 0;
 
 function readEnv() {
   return {
@@ -51,6 +57,7 @@ async function pushOne(row, env) {
   const { ts, sig } = sign(body, env.SECRET);
   const r = await axios.post(`${env.URL}/events`, body, {
     timeout: 10_000,
+    maxRedirects: 0, // редирект превращает POST в GET, и страница логина отвечает 200
     headers: {
       'Content-Type':    'application/json',
       'X-Tax-Timestamp': ts,
@@ -75,7 +82,7 @@ export async function drainOutbox() {
   const db = getRawDb();
   const rows = db.prepare(`
     SELECT id, event_id, occurred_at, kind, amount, currency, counterparty, doc_no, raw
-      FROM tax_outbox WHERE pushed_at IS NULL ORDER BY created_at ASC LIMIT ?
+      FROM tax_outbox WHERE pushed_at IS NULL AND rejected_at IS NULL ORDER BY created_at ASC LIMIT ?
   `).all(BATCH);
 
   if (rows.length === 0) {
@@ -87,43 +94,62 @@ export async function drainOutbox() {
     `UPDATE tax_outbox SET pushed_at = ?, last_error = NULL WHERE id = ?`,
   );
   const markPoison = db.prepare(
-    `UPDATE tax_outbox SET pushed_at = ?, push_attempts = push_attempts + 1, last_error = ? WHERE id = ?`,
+    `UPDATE tax_outbox SET rejected_at = ?, push_attempts = push_attempts + 1, last_error = ? WHERE id = ?`,
   );
   const markRetry = db.prepare(
     `UPDATE tax_outbox SET push_attempts = push_attempts + 1, last_error = ? WHERE id = ?`,
   );
 
   let pushed = 0, poison = 0, retry = 0;
+  let lastFailure = '';
   for (const row of rows) {
     let r;
     try {
       r = await pushOne(row, env);
     } catch (err) {
       retry++;
-      markRetry.run(`network: ${err.message}`.slice(0, 500), row.id);
+      lastFailure = `network: ${err.message}`.slice(0, 500);
+      markRetry.run(lastFailure, row.id);
       continue;
     }
-    if (r.status === 200) {
+    if (r.status === 200 && DELIVERED_STATUSES.has(r.body?.status)) {
       pushed++;
       markPushed.run(Date.now(), row.id);
-    } else if (r.status >= 400 && r.status < 500 && r.status !== 401) {
+    } else if (REJECTED_CODES.has(r.status)) {
       poison++;
       markPoison.run(
         Date.now(),
-        `poison ${r.status}: ${JSON.stringify(r.body).slice(0, 400)}`,
+        `poison ${r.status}: ${String(JSON.stringify(r.body)).slice(0, 400)}`,
         row.id,
       );
     } else {
       retry++;
-      markRetry.run(
-        `http ${r.status}: ${JSON.stringify(r.body).slice(0, 400)}`,
-        row.id,
-      );
+      lastFailure = `http ${r.status}: ${String(JSON.stringify(r.body)).slice(0, 400)}`;
+      markRetry.run(lastFailure, row.id);
     }
   }
 
   logger.info(`[TaxPusher] pushed=${pushed} poison=${poison} retry=${retry} (of ${rows.length})`);
+  await alertFailures({ poison, retry, lastFailure });
   return { pushed, poison, retry, total: rows.length };
+}
+
+async function alertFailures({ poison, retry, lastFailure }) {
+  if (poison > 0) {
+    await fireNtfy({
+      title: 'Налоги: события отклонены',
+      message: `tax-manager не принял ${poison}. Причина в tax_outbox.last_error, сами не повторятся.`,
+      tags: ['warning'],
+    });
+  }
+  if (retry > 0 && Date.now() - retryAlertedAt >= RETRY_ALERT_INTERVAL_MS) {
+    retryAlertedAt = Date.now();
+    await fireNtfy({
+      title: 'Налоги: события не доходят',
+      message: `Не отправлено ${retry}, повтор по расписанию. ${lastFailure.slice(0, 200)}`,
+      tags: ['warning'],
+    });
+  }
 }
 
 // Standalone mode: `node src/modules/taxCollector/pusher.js`

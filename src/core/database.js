@@ -203,6 +203,14 @@ export function initDB() {
     CREATE INDEX IF NOT EXISTS tax_outbox_unpushed_idx
       ON tax_outbox (created_at) WHERE pushed_at IS NULL;
   `);
+  const outboxColumns = db.pragma('table_info(tax_outbox)');
+  if (!outboxColumns.find(c => c.name === 'rejected_at')) {
+    db.exec(`
+      ALTER TABLE tax_outbox ADD COLUMN rejected_at INTEGER;
+      UPDATE tax_outbox SET rejected_at = pushed_at, pushed_at = NULL WHERE last_error LIKE 'poison %';
+    `);
+    logger.info('[DB] Migration: added rejected_at to tax_outbox');
+  }
 
   // Setup Scanner snapshots — manual-helper, копит funding/OI/premium/vol по liquidSet.
   // Пишется scout.js раз в SETUP_SNAPSHOT_INTERVAL_MIN (default 60); НЕ влияет на торговую логику.
@@ -704,6 +712,10 @@ export function updatePositionEntryTime(id, entryTime) {
   getDb()
     .prepare('UPDATE positions SET entry_time = ? WHERE id = ?')
     .run(entryTime, id);
+}
+
+export function isPositionOpen(id) {
+  return Boolean(getDb().prepare("SELECT 1 FROM positions WHERE id = ? AND status = 'OPEN'").get(id));
 }
 
 /**
@@ -1590,9 +1602,10 @@ export function archiveAndClearHistory() {
   try {
     const raw = readFileSync(ARCHIVE_PATH, 'utf-8');
     existing = JSON.parse(raw);
-    if (!Array.isArray(existing)) existing = [];
-  } catch {
-    // файл не существует или повреждён — начинаем с нуля
+    if (!Array.isArray(existing)) throw new Error('archive is not an array');
+  } catch (err) {
+    // Не начинать с нуля на битом файле: он перезапишется, а history ниже удаляется.
+    if (err.code !== 'ENOENT') throw new Error(`${ARCHIVE_PATH} unreadable, history kept: ${err.message}`, { cause: err });
   }
 
   // Дедупликация по id + closed_at

@@ -60,6 +60,31 @@ function splitWindows(startMs, endMs, windowDays = 30) {
   return windows;
 }
 
+const MAX_PAGES = 100;
+
+/** Все страницы окна. Порядок выдачи не документирован, поэтому читаем до total. */
+async function fetchPages(path, params, rows) {
+  const out = [];
+  for (let page = 1; page <= MAX_PAGES; page++) {
+    const response = await signedGet(path, { ...params, rows, page });
+    const batch = Array.isArray(response?.data) ? response.data : [];
+    out.push(...batch);
+    const total = Number(response?.total);
+    if (batch.length < rows || (total > 0 && out.length >= total)) return out;
+  }
+  logger.warn(`[Binance] ${path}: достигнут потолок ${MAX_PAGES} страниц, остаток не загружен`);
+  return out;
+}
+
+/** У tradeFlow страниц нет: если ответ неполный, окно делится пополам. */
+async function fetchConvertWindow(startTime, endTime) {
+  const response = await signedGet('/sapi/v1/convert/tradeFlow', { startTime, endTime, limit: 1000 });
+  const list = Array.isArray(response?.list) ? response.list : [];
+  if (!response?.moreData || endTime - startTime < 2) return list;
+  const middle = Math.floor((startTime + endTime) / 2);
+  return [...await fetchConvertWindow(startTime, middle), ...await fetchConvertWindow(middle + 1, endTime)];
+}
+
 // ─────────────────────────────────────────────────
 //  Endpoints — каждый возвращает плоский массив raw-записей
 // ─────────────────────────────────────────────────
@@ -72,15 +97,8 @@ export async function getFiatOrders(startMs, endMs, transactionType) {
   const out = [];
   for (const w of splitWindows(startMs, endMs)) {
     try {
-      const data = await signedGet('/sapi/v1/fiat/orders', {
-        transactionType,
-        beginTime: w.start,
-        endTime: w.end,
-        rows: 500,
-      });
-      if (Array.isArray(data?.data)) {
-        for (const r of data.data) out.push({ ...r, _source: 'fiat_orders', _txType: transactionType });
-      }
+      const records = await fetchPages('/sapi/v1/fiat/orders', { transactionType, beginTime: w.start, endTime: w.end }, 500);
+      for (const r of records) out.push({ ...r, _source: 'fiat_orders', _txType: transactionType });
     } catch (err) {
       logger.warn(`[Binance] fiat/orders type=${transactionType} window failed: ${err.message}`);
     }
@@ -96,15 +114,8 @@ export async function getFiatPayments(startMs, endMs, transactionType) {
   const out = [];
   for (const w of splitWindows(startMs, endMs)) {
     try {
-      const data = await signedGet('/sapi/v1/fiat/payments', {
-        transactionType,
-        beginTime: w.start,
-        endTime: w.end,
-        rows: 500,
-      });
-      if (Array.isArray(data?.data)) {
-        for (const r of data.data) out.push({ ...r, _source: 'fiat_payments', _txType: transactionType });
-      }
+      const records = await fetchPages('/sapi/v1/fiat/payments', { transactionType, beginTime: w.start, endTime: w.end }, 500);
+      for (const r of records) out.push({ ...r, _source: 'fiat_payments', _txType: transactionType });
     } catch (err) {
       logger.warn(`[Binance] fiat/payments type=${transactionType} window failed: ${err.message}`);
     }
@@ -120,15 +131,12 @@ export async function getC2cHistory(startMs, endMs, tradeType) {
   const out = [];
   for (const w of splitWindows(startMs, endMs)) {
     try {
-      const data = await signedGet('/sapi/v1/c2c/orderMatch/listUserOrderHistory', {
-        tradeType,
-        startTimestamp: w.start,
-        endTimestamp: w.end,
-        rows: 100,
-      });
-      if (Array.isArray(data?.data)) {
-        for (const r of data.data) out.push({ ...r, _source: 'c2c', _tradeType: tradeType });
-      }
+      const records = await fetchPages(
+        '/sapi/v1/c2c/orderMatch/listUserOrderHistory',
+        { tradeType, startTimestamp: w.start, endTimestamp: w.end },
+        100,
+      );
+      for (const r of records) out.push({ ...r, _source: 'c2c', _tradeType: tradeType });
     } catch (err) {
       logger.warn(`[Binance] c2c ${tradeType} window failed: ${err.message}`);
     }
@@ -145,14 +153,7 @@ export async function getConvertHistory(startMs, endMs) {
   const out = [];
   for (const w of splitWindows(startMs, endMs)) {
     try {
-      const data = await signedGet('/sapi/v1/convert/tradeFlow', {
-        startTime: w.start,
-        endTime: w.end,
-        limit: 1000,
-      });
-      if (Array.isArray(data?.list)) {
-        for (const r of data.list) out.push({ ...r, _source: 'convert' });
-      }
+      for (const r of await fetchConvertWindow(w.start, w.end)) out.push({ ...r, _source: 'convert' });
     } catch (err) {
       logger.warn(`[Binance] convert/tradeFlow window failed: ${err.message}`);
     }

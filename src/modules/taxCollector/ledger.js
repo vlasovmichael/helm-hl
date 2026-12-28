@@ -16,18 +16,18 @@ function ledgerPath(year) {
 }
 
 /**
- * Загружает гроссбух за год. Если файла нет — возвращает пустой массив.
+ * Загружает гроссбух за год. Файла нет — пустой массив, файл не читается — ошибка:
+ * пустой список перезаписал бы год одними новыми записями.
  */
 export async function loadLedger(year) {
   try {
     const raw = await readFile(ledgerPath(year), 'utf-8');
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
+    if (!Array.isArray(parsed)) throw new Error('not an array');
+    return parsed;
   } catch (err) {
-    if (err.code !== 'ENOENT') {
-      logger.warn(`[Ledger] Read ${year} failed: ${err.message} — starting empty`);
-    }
-    return [];
+    if (err.code === 'ENOENT') return [];
+    throw new Error(`[Ledger] ${year} unreadable, not overwriting: ${err.message}`, { cause: err });
   }
 }
 
@@ -77,15 +77,17 @@ export async function appendEntries(newEntries) {
 
   for (const [year, candidates] of byYear) {
     const existing = await loadLedger(year);
-    const knownIds = new Set(existing.map((e) => e.tx_id));
+    const known = new Map(existing.map((e) => [e.tx_id, e]));
 
     const fresh = [];
+    const seen = new Set();
     for (const c of candidates) {
-      if (knownIds.has(c.tx_id)) {
+      seen.add(c.tx_id);
+      if (known.has(c.tx_id)) {
         totalSkipped++;
       } else {
         fresh.push(c);
-        knownIds.add(c.tx_id);
+        known.set(c.tx_id, c);
       }
     }
 
@@ -96,28 +98,31 @@ export async function appendEntries(newEntries) {
       await persistLedger(year, merged);
       totalAdded += fresh.length;
       logger.info(`[Ledger] ${year}: +${fresh.length} new entries (${merged.length} total)`);
-
-      for (const entry of fresh) {
-        try {
-          emitTaxEvent({
-            event_id:     entry.tx_id,
-            occurred_at:  entry.date,
-            kind:         entry.type === 'COST' ? 'crypto.cost' : 'crypto.revenue',
-            amount:       entry.fiat_val,
-            currency:     entry.fiat_currency,
-            counterparty: counterpartyOf(entry.source),
-            raw:          entry,
-          });
-        } catch (err) {
-          logger.warn(`[Ledger] tax_outbox emit failed for ${entry.tx_id}: ${err.message}`);
-        }
-      }
     } else {
       logger.debug(`[Ledger] ${year}: no new entries`);
     }
+
+    // И для уже известных: вставка идемпотентна и догоняет событие, не попавшее в outbox.
+    for (const id of seen) emitLedgerEntry(known.get(id));
   }
 
   return { added: totalAdded, skipped: totalSkipped };
+}
+
+function emitLedgerEntry(entry) {
+  try {
+    emitTaxEvent({
+      event_id:     entry.tx_id,
+      occurred_at:  entry.date,
+      kind:         entry.type === 'COST' ? 'crypto.cost' : 'crypto.revenue',
+      amount:       entry.fiat_val,
+      currency:     entry.fiat_currency,
+      counterparty: counterpartyOf(entry.source),
+      raw:          entry,
+    });
+  } catch (err) {
+    logger.warn(`[Ledger] tax_outbox emit failed for ${entry.tx_id}: ${err.message}`);
+  }
 }
 
 /**
