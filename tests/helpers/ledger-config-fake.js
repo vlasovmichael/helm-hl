@@ -1,1 +1,1 @@
-export const config = { isProduction: true };
+export const config = { isProduction: true, accountDir: 'data' };
