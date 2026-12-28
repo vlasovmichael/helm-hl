@@ -45,7 +45,7 @@
     "globals": "^17.15.1",
     "lightweight-charts": "^5.4.0",
     "lucide": "^1.96.0",
-    "sass": "^1.109.0",
+    "sass": "^2.2.0",
     "vite": "^8.4.6"
   },
   "overrides": {
