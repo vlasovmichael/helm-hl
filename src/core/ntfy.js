@@ -51,7 +51,11 @@ export async function fireNtfy({ topic, title: rawTitle, message, tags = [], pri
     await new Promise((resolve, reject) => {
       const req = lib.request(
         { hostname: u.hostname, port: u.port || (u.protocol === 'https:' ? 443 : 80), path: '/', method: 'POST', headers },
-        (res) => { res.resume(); res.on('end', resolve); },
+        (res) => {
+          res.resume();
+          if (res.statusCode >= 400) reject(new Error(`HTTP ${res.statusCode}`));
+          else res.on('end', resolve);
+        },
       );
       req.on('error', reject);
       req.write(body);

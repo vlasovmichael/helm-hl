@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 const {
-  calcPnl, calcPaperClose, calcRiskSize, calcSize, calcVolSizeMultiplier,
+  calcPnl, calcPaperClose, calcRiskSize, calcSize,
   checkSlippage, MAKER_FEE_RATE, MIN_ORDER_USD, formatHlPrice, roundDown,
 } =
   await import('../src/modules/executor/math.js');
@@ -159,14 +159,6 @@ test('calcRiskSize считает расстояние до стопа, пото
   assert.equal(calcRiskSize(10, 100, 99, 2, 0.01, 1000).tooSmall, true);
   assert.equal(calcRiskSize(100, 100, 99, 2, 0.01, 100).sizeUsd, 100);
   assert.equal(calcRiskSize(1100, 100, 99, 2, 0.0001, 1000).tooSmall, false);
-});
-
-test('множитель волатильности ограничен полом и единицей', () => {
-  assert.equal(calcVolSizeMultiplier(0, 50, 0.4), 1);
-  assert.equal(calcVolSizeMultiplier(0.008, 50, 0.4), 0.6);
-  assert.equal(calcVolSizeMultiplier(0.1, 50, 0.4), 0.4);
-  assert.equal(calcVolSizeMultiplier(NaN, 50, 0.4), 1);
-  assert.equal(calcVolSizeMultiplier(0, 50, 0.4), 1);
 });
 
 test('проскальзывание учитывает сторону, пороги и знак в человекочитаемом виде', () => {

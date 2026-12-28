@@ -147,6 +147,8 @@ export async function pollTgSignals(fetcher = fetchChannelPosts) {
 export async function tgSignalTick() {
   const t = config.trading;
   if (!t.tgSignalEnabled) return { checked: 0, opened: 0, skipped: 0 };
+  // До первого скана список монет пуст, и любой сигнал списался бы как неторгуемый.
+  if (!getUniverse()?.length) return { checked: 0, opened: 0, skipped: 0 };
   const now = Date.now();
   if (now - lastPollAt < t.tgSignalPollMin * 60_000) return { checked: 0, opened: 0, skipped: 0 };
   lastPollAt = now;

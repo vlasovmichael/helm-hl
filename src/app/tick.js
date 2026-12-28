@@ -8,7 +8,8 @@ import { scan } from '../modules/scout.js';
 import { config } from '../core/config.js';
 import { runDailyMaintenance } from './alerts.js';
 import { integrityCheck, orphanCheck } from './integrity.js';
-import { superviseAdoptPositions } from './adoptSupervise.js';
+import { coverScaleIns, superviseAdoptPositions } from './adoptSupervise.js';
+import { isAdoptPassActive } from './wsExitTick.js';
 import { superviseManualPaperPositions } from './manualPaperSupervise.js';
 import { tgSignalTick } from './tgSignalWatch.js';
 import { runBalanceDiag } from './balanceDiag.js';
@@ -72,11 +73,16 @@ async function tickBody() {
     // Ведём ВСЕ подхваченные ручные позы (BE-храповик + трейл) каждый тик,
     // независимо от hands-off: даже если рядом висит неусыновлённая ручная поза
     // (→ manualState='paused'), уже усыновлённые должны продолжать вестись.
-    await superviseAdoptPositions();
+    // Не вести параллельно с WS-проходом: два писателя одной позиции конфликтуют.
+    const wsPassActive = isAdoptPassActive();
+    if (!wsPassActive) {
+      await coverScaleIns();
+      await superviseAdoptPositions();
+    }
 
     // «Бумажный adopt»: ведём выход бумажных поз (ручных и сигнальных) той же
     // механикой. Независимо от hands-off и режима бота. Fail-soft внутри.
-    await superviseManualPaperPositions();
+    if (!wsPassActive) await superviseManualPaperPositions();
 
     // Форвард по чужим прогнозам: опрос TG-каналов и бумажные входы по свежим
     // сигналам. Свой шаг (TG_SIGNAL_POLL_MIN) внутри, тик его только будит.

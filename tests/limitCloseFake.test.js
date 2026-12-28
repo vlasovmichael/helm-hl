@@ -104,11 +104,14 @@ maybeTest('после resting fill возвращает VWAP только све
   fills.setFills([
     { coin: 'BTC', time: Date.now(), sz: 7, px: 7 },
     { coin: 'ETH', time: before, sz: 8, px: 8 },
-    { coin: 'ETH', time: Date.now(), sz: 1, px: 99 },
-    { coin: 'ETH', time: Date.now(), sz: 3, px: 101 },
+    // Вход и предыдущее частичное закрытие попадают в то же окно времени.
+    { coin: 'ETH', time: Date.now() - 1000, sz: 2, px: 50, dir: 'Open Short' },
+    { coin: 'ETH', time: Date.now() - 1000, sz: 3, px: 60, dir: 'Close Short' },
+    { coin: 'ETH', time: Date.now(), sz: 1, px: 99, dir: 'Close Short' },
+    { coin: 'ETH', time: Date.now(), sz: 1, px: 101, dir: 'Close Short' },
   ]);
   const result = await closeLimitFirst({ coin: 'ETH', side: 'short' });
-  assert.deepEqual(result, { ok: true, oid: 44, totalSz: 4, avgPx: 100.5, kind: 'limit' });
+  assert.deepEqual(result, { ok: true, oid: 44, totalSz: 2, avgPx: 100, kind: 'limit' });
   assert.equal(fills.calls.length, 1);
   assert.equal(fills.calls[0][1].force, true);
 });
@@ -223,7 +226,7 @@ maybeTest('чистый market не становится mixed только из
   parser.resetFillParser({ nextParsed: { ok: true, oid: 71, totalSz: 2, avgPx: 99 } });
   fills.setFills([{ coin: 'ETH', time: Date.now(), sz: 3, px: 98 }]);
   assert.deepEqual(await closeLimitFirst({ coin: 'ETH', side: 'short' }),
-    { ok: true, oid: 71, totalSz: 3, avgPx: 98, kind: 'market' });
+    { ok: true, oid: 71, totalSz: 2, avgPx: 98, kind: 'market' });
 });
 
 maybeTest('mixed требует строго большего объёма fills, чем market-fill с допуском', async () => {

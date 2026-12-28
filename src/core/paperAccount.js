@@ -121,7 +121,11 @@ function closeLeg(state, { coin, isBuy, sz, px, oid, crossed, now, feeRate, liqu
   position.margin -= position.margin * share;
   position.szi -= sz * direction;
   state.cash = Math.max(0, state.cash + closedPnl - fee);
-  if (Math.abs(position.szi) <= SIZE_EPSILON) delete state.positions[coin];
+  if (Math.abs(position.szi) <= SIZE_EPSILON) {
+    delete state.positions[coin];
+    // Не оставлять reduce-only ордера без позы: они закроют следующую по той же монете.
+    state.orders = state.orders.filter((order) => order.coin !== coin || !order.reduceOnly);
+  }
 
   return pushFill(state, {
     coin, isBuy, sz, px, oid, crossed, now, fee, closedPnl, startPosition, liquidation,

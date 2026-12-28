@@ -41,6 +41,8 @@ const FETCH_TIMEOUT_MS = parseInt(process.env.HL_USERFILLS_TIMEOUT_MS || '5000',
 const BREAKER_THRESHOLD    = parseInt(process.env.HL_USERFILLS_BREAKER_FAILS || '3', 10);
 const BREAKER_COOLDOWN_MS  = parseInt(process.env.HL_USERFILLS_BREAKER_COOLDOWN_MS || '60000', 10);
 
+const INDEXER_LAG_MS = 60_000;
+
 let cache = { ts: 0, startTime: 0, fills: [] };
 let consecutiveFails = 0;
 let breakerOpenUntil = 0;
@@ -119,7 +121,12 @@ export async function fetchUserFills(startTime = 0, { force = false } = {}) {
       seen.add(key);
       return true;
     });
-    cache = { ts: now, startTime: effectiveStart, fills: normalized };
+    // Узкий запрос дополняет широкий кэш, если окна перекрываются с запасом на лаг индексатора.
+    const extendsCache = cache.startTime > 0 && cache.startTime < effectiveStart
+      && effectiveStart <= cache.ts - INDEXER_LAG_MS;
+    cache = extendsCache
+      ? { ts: now, startTime: cache.startTime, fills: [...cache.fills.filter((f) => f.time < effectiveStart), ...normalized] }
+      : { ts: now, startTime: effectiveStart, fills: normalized };
     return normalized;
   } catch (err) {
     // Отвал по весовому бюджету — не аутэйдж HL, а наше собственное решение

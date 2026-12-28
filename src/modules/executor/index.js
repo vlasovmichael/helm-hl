@@ -6,6 +6,7 @@
 import { config } from '../../core/config.js';
 import { logger } from '../../core/logger.js';
 import { invalidateAccountState } from '../../core/accountState.js';
+import { isPositionOpen } from '../../core/database.js';
 import { paperClose } from './paper.js';
 import { productionClose } from './close.js';
 import { cancelOrderFor } from '../exchange.js';
@@ -59,6 +60,9 @@ async function handleOpen(signal) {
   return { ok: false };
 }
 
+// Закрытия в работе, по id позы: тик и WS-петля могут прийти за одной и той же.
+const closing = new Set();
+
 async function handleClose(signal, position) {
   if (!position) {
     logger.warn(
@@ -66,7 +70,19 @@ async function handleClose(signal, position) {
     );
     return { ok: false };
   }
+  if (closing.has(position.id) || !isPositionOpen(position.id)) {
+    logger.info(`[Executor] CLOSE #${position.coin} id=${position.id} пропущен: поза уже закрыта или закрывается`);
+    return { ok: false };
+  }
+  closing.add(position.id);
+  try {
+    return await routeClose(signal, position);
+  } finally {
+    closing.delete(position.id);
+  }
+}
 
+async function routeClose(signal, position) {
   // Shadow-paper позиция в PROD-боте (напр. shadow-стратегия до PROD-активации)
   // закрывается строго виртуально и не отправляет реальный market-ордер.
   if (config.isProduction && position.mode === 'PAPER') {

@@ -117,9 +117,10 @@ export async function fetchExchangePositions() {
   // Сырые assetPositions через коалесцирующий слой: orphanCheck зовётся каждый
   // тик, и свой clearinghouseState на каждый вызов был бы лишним — делим срез
   // с integrity/dashboard в окне TTL.
+  // Не возвращать [] при ошибке: вызывающие примут сбой за «поз нет».
   try {
     const assetPositions = await getPositionsCached();
-    if (!Array.isArray(assetPositions)) return [];
+    if (!Array.isArray(assetPositions)) throw new Error('unexpected positions response');
 
     // Фильтруем позиции с ненулевым размером, нормализуем в плоский shape.
     const positions = [];
@@ -142,7 +143,7 @@ export async function fetchExchangePositions() {
     return positions;
   } catch (err) {
     logger.error(`[Sync] ❌ Exchange fetch failed: ${err.message}`);
-    return [];
+    throw err;
   }
 }
 

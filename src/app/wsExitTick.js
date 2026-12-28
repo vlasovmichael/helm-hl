@@ -36,7 +36,13 @@ let timer = null;
 // время трейл ручной позы не считался НИ здесь, ни там.
 const STUCK_TICK_MS = 60_000;
 let adoptRunning = false;
+let adoptRunningSince = 0;
 let stuckWarnedAt = 0;
+
+/** Ведёт ли позы WS-проход прямо сейчас. Залипший не в счёт: иначе тик ждал бы его вечно. */
+export function isAdoptPassActive() {
+  return adoptRunning && Date.now() - adoptRunningSince < STUCK_TICK_MS;
+}
 
 /**
  * Сопровождение adopt/manual_paper поз на WS-кадрах.
@@ -61,6 +67,7 @@ export async function adoptFastPass() {
   }
 
   adoptRunning = true;
+  adoptRunningSince = Date.now();
   try {
     // Цена только из WS: на 2-сек цикле HTTP-фолбэк дал бы лишний вес каждой
     // позе каждые 2 секунды. Нет свежей цены в фиде → просто ждём кадра.

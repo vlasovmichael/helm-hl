@@ -49,22 +49,26 @@ async function readBestPrices(coin) {
 }
 
 /**
- * VWAP наших close-fill'ов по монете с момента sinceTs.
+ * VWAP последних close-fill'ов по монете, пока не наберётся закрытый объём:
+ * окно по времени захватывает и предыдущее частичное закрытие.
  * Индексатор HL лагает на 10-30с, поэтому force:true и терпимость к пустому ответу.
  * @returns {Promise<{ totalSz: number, avgPx: number|null }>}
  */
-async function readCloseFills(coin, sinceTs) {
+async function readCloseFills(coin, sinceTs, closedSz) {
   try {
     const fills = await fetchUserFills(sinceTs - 5000, { force: true });
     const mine = (fills || []).filter(
-      (f) => String(f.coin || '').toUpperCase() === coin.toUpperCase() && f.time >= sinceTs - 5000,
-    );
+      (f) => String(f.coin || '').toUpperCase() === coin.toUpperCase() && f.time >= sinceTs - 5000
+        && !String(f.dir || '').startsWith('Open'),
+    ).sort((a, b) => b.time - a.time || (b.tid ?? 0) - (a.tid ?? 0));
     if (mine.length === 0) return { totalSz: 0, avgPx: null };
     let sz = 0, notional = 0;
     for (const f of mine) {
       if (!Number.isFinite(f.sz) || !Number.isFinite(f.px)) continue;
-      sz += f.sz;
-      notional += f.sz * f.px;
+      const own = Math.min(f.sz, closedSz - sz);
+      if (own <= closedSz * 1e-9) break;
+      sz += own;
+      notional += own * f.px;
     }
     return sz > 0 ? { totalSz: sz, avgPx: notional / sz } : { totalSz: 0, avgPx: null };
   } catch (err) {
@@ -100,7 +104,7 @@ export async function closeLimitFirst({ coin, side }) {
   const rawPx = isBuy ? bestBid : bestAsk;
   if (!(rawPx > 0)) {
     logger.warn(`[LimitClose] #${coin} — нет стакана (bid=${bestBid} ask=${bestAsk}), иду маркетом`);
-    return await marketFallback(coin, t0);
+    return await marketFallback(coin, t0, { startSz });
   }
 
   // Пассивная сторона книги: BUY кладём по bестBid, SELL по bestAsk — Alo так
@@ -133,7 +137,7 @@ export async function closeLimitFirst({ coin, side }) {
   } catch (err) {
     if (/no position found/i.test(err.message || '')) throw err;
     logger.warn(`[LimitClose] #${coin} — лимитка не встала (${err.message}), иду маркетом`);
-    return await marketFallback(coin, t0);
+    return await marketFallback(coin, t0, { startSz });
   }
 
   // ── Ждём налива, глядя на остаток позиции ──
@@ -148,7 +152,7 @@ export async function closeLimitFirst({ coin, side }) {
       continue;
     }
     if (remaining <= 0) {
-      const { totalSz, avgPx } = await readCloseFills(coin, t0);
+      const { totalSz, avgPx } = await readCloseFills(coin, t0, startSz);
       logger.info(
         `[LimitClose] ✅ #${coin} налилось мейкером за ${((Date.now() - t0) / 1000).toFixed(1)}с ` +
           `@ $${avgPx ?? px}`,
@@ -178,7 +182,7 @@ export async function closeLimitFirst({ coin, side }) {
   } catch { /* пусть решает маркет-путь */ }
 
   if (remaining <= 0) {
-    const { totalSz, avgPx } = await readCloseFills(coin, t0);
+    const { totalSz, avgPx } = await readCloseFills(coin, t0, startSz);
     logger.info(`[LimitClose] ✅ #${coin} налилось мейкером на дедлайне @ $${avgPx ?? px}`);
     return {
       ok: true, oid,
@@ -200,7 +204,7 @@ export async function closeLimitFirst({ coin, side }) {
  * Маркет-закрытие остатка + пересчёт средней цены по всем fill'ам с t0
  * (иначе при частичном наливе avgPx показал бы только тейкерскую ногу).
  */
-async function marketFallback(coin, t0, { startSz = null } = {}) {
+async function marketFallback(coin, t0, { startSz }) {
   const result = await retryWithBackoff(
     () => closeMarket(coin, undefined, MARKET_SLIPPAGE), // size undefined → закрыть полностью
     { label: `close-${coin}`, maxRetries: 2, baseDelayMs: 1500 },
@@ -208,8 +212,8 @@ async function marketFallback(coin, t0, { startSz = null } = {}) {
   const fill = parseFillResponse(result, 'CLOSE');
   if (!fill.ok) return fill;
 
-  const { totalSz, avgPx } = await readCloseFills(coin, t0);
-  const mixed = startSz != null && totalSz > 0 && totalSz > fill.totalSz + 1e-12;
+  const { totalSz, avgPx } = await readCloseFills(coin, t0, startSz);
+  const mixed = totalSz > 0 && totalSz > fill.totalSz + 1e-12;
   return {
     ok: true,
     oid: fill.oid,

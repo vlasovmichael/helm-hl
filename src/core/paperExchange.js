@@ -350,26 +350,36 @@ function liquidate(position, price) {
 }
 
 /** Осматривает ордера и позиции по текущим ценам. Стоп идёт первым: порядок внутри прохода неизвестен, берём худший. */
-async function matchOnce(marks) {
+async function matchOnce(marks, commit) {
   const current = account();
   const produced = [];
 
   for (const position of Object.values(current.positions)) {
     const price = marks[position.coin];
     if (price > 0 && liquidationHit(position, price, maxLeverageOf(position.coin))) {
-      produced.push(...liquidate(position, price));
+      const fills = liquidate(position, price);
+      commit(fills);
+      produced.push(...fills);
     }
   }
 
   const rank = (order) => (order.kind === 'trigger' && order.tpsl === 'sl' ? 0 : 1);
   for (const order of [...current.orders].sort((a, b) => rank(a) - rank(b))) {
+    if (!current.orders.includes(order)) continue; // снят вместе с закрытой позой
     const price = marks[order.coin];
     if (!(price > 0)) continue;
     const reached = order.kind === 'trigger' ? triggerFired(order, price) : limitReached(order, price);
     if (!reached) continue;
 
-    const fills = await fillOrder(order, marks);
+    let fills;
+    try {
+      fills = await fillOrder(order, marks);
+    } catch (err) {
+      logger.warn(`[PaperExchange] ордер #${order.coin} oid=${order.oid} не исполнен, повтор на следующем проходе: ${err.message}`);
+      continue;
+    }
     current.orders = current.orders.filter((other) => other.oid !== order.oid);
+    commit(fills);
     produced.push(...fills);
   }
   return produced;
@@ -409,14 +419,14 @@ export function runEngineOnce() {
       return [];
     }
     const marks = await accountMarks();
-    const ordersBefore = account().orders.length;
-    const fills = await matchOnce(marks);
-    const funded = await fundingOnce(marks);
-    if (fills.length || funded || account().orders.length !== ordersBefore) {
+    // Филл сохраняется и публикуется сразу: сбой следующего запроса не должен его потерять.
+    const commit = (fills) => {
       saveState();
       invalidateAccountState('balance', 'positions');
-    }
-    publishFills(fills);
+      publishFills(fills);
+    };
+    const fills = await matchOnce(marks, commit);
+    if (await fundingOnce(marks)) commit([]);
     return fills;
   });
 }

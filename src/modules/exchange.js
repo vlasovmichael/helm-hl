@@ -647,11 +647,3 @@ export function getOrderBook(coin) {
   return getExchange().info.getL2Book(perpSymbol(coin));
 }
 
-/**
- * Открытые ордера аккаунта (чтение). Реконсайлеры берут отсюда живые
- * trigger-oid'ы для сверки с БД.
- * @returns {Promise<Array>} — сырой список open orders SDK
- */
-export function getOpenOrders() {
-  return getExchange().info.getUserOpenOrders(config.wallet.address);
-}

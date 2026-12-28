@@ -27,6 +27,7 @@ import { trackAdoptShadowTrailTick } from '../modules/adoptShadowTrail.js';
 import { fireAdoptNtfy } from './adoptReconcile.js';
 import { placeExitTrigger } from '../modules/executor/triggers.js';
 import { resolveAsset } from '../modules/executor/fill-parser.js';
+import { fetchExchangePositions } from '../modules/sync.js';
 
 // Пик-алерт: оператор закрывает большинство adopt-поз рукой, поэтому звонок в
 // момент решения, а не оракул. Пик ≥ ADOPT_PEAK_ALERT_MFE_PCT и откат ≥
@@ -93,6 +94,61 @@ export function isTargetTrailArmed(positionId) {
   return _targetTrailArmed.has(positionId);
 }
 
+// Размер, под который стоит текущий стоп. Нет записи — размер на момент усыновления.
+const _stopSize = new Map(); // position.id → sz
+
+// Меньшее расхождение — округление размера, а не докупка.
+const SCALE_IN_TOL = 0.01;
+
+/** Ставит новый стоп и снимает старый; порядок — см. maybeMoveFloor. */
+async function replaceStop(pos, sz, px) {
+  const { szDecimals } = resolveAsset(pos.coin);
+  const newOid = await placeExitTrigger(pos.coin, sz, px, 'sl', szDecimals, pos.side || 'short');
+  const oldOid = pos.hunter_sl_oid;
+  if (oldOid) {
+    try { await cancelOrderFor(pos.coin, oldOid); } catch (err) {
+      logger.warn(`[Adopt] старый стоп #${pos.coin} oid=${oldOid} не снялся: ${err.message}`);
+    }
+  }
+  recordBotOid(newOid, pos.coin, 'sl_trigger', pos.id);
+  updateHunterTriggerOids(pos.id, { hunter_sl_oid: newOid, hunter_tp_oid: pos.hunter_tp_oid });
+  updatePositionStop(pos.id, px);
+  pos.sl_price = px;
+  pos.hunter_sl_oid = newOid;
+  _stopSize.set(pos.id, sz);
+  return newOid;
+}
+
+/** Докупка увеличила позу — стоп переставляется на весь размер по прежней цене. */
+export async function coverScaleIns() {
+  if (!config.isProduction) return;
+  const tracked = getActiveAdoptPositions();
+  const activeIds = new Set(tracked.map((p) => p.id));
+  for (const id of [..._stopSize.keys()]) if (!activeIds.has(id)) _stopSize.delete(id);
+  const guarded = tracked.filter((p) => p.mode === 'PRODUCTION' && p.sl_price > 0 && p.hunter_sl_oid);
+  if (guarded.length === 0) return;
+
+  let live;
+  try {
+    live = await fetchExchangePositions();
+  } catch {
+    return; // причина уже в логе, размер сверит следующий тик
+  }
+  for (const pos of guarded) {
+    const found = live.find((p) => String(p.coin).toUpperCase() === String(pos.coin).toUpperCase());
+    if (!found || (found.szi < 0 ? 'short' : 'long') !== (pos.side || 'short')) continue;
+    const sz = Math.abs(found.szi);
+    const covered = _stopSize.get(pos.id) ?? pos.size_usd / pos.entry_price;
+    if (sz <= covered * (1 + SCALE_IN_TOL)) continue;
+    try {
+      const oid = await replaceStop(pos, sz, pos.sl_price);
+      logger.info(`[Adopt] стоп #${pos.coin} расширен под докупку: ${covered} → ${sz} @ $${pos.sl_price} | oid=${oid}`);
+    } catch (err) {
+      logger.warn(`[Adopt] стоп #${pos.coin} не расширен под докупку: ${err.message}`);
+    }
+  }
+}
+
 /**
  * Переставить биржевой стоп за пиком. Возвращает true, если двигали.
  *
@@ -124,19 +180,7 @@ async function maybeMoveFloor(pos, peakR) {
     const sz = Math.abs(parseFloat(found?.position?.szi ?? '0'));
     if (!(sz > 0)) return false; // позы на бирже нет — двигать нечего
 
-    const { szDecimals } = resolveAsset(pos.coin);
-    const newOid = await placeExitTrigger(pos.coin, sz, d.px, 'sl', szDecimals, pos.side || 'short');
-    const oldOid = pos.hunter_sl_oid;
-    if (oldOid) {
-      try { await cancelOrderFor(pos.coin, oldOid); } catch (err) {
-        logger.warn(`[Adopt] старый стоп #${pos.coin} oid=${oldOid} не снялся: ${err.message}`);
-      }
-    }
-    recordBotOid(newOid, pos.coin, 'sl_trigger', pos.id);
-    updateHunterTriggerOids(pos.id, { hunter_sl_oid: newOid, hunter_tp_oid: pos.hunter_tp_oid });
-    updatePositionStop(pos.id, d.px);
-    pos.sl_price = d.px;
-    pos.hunter_sl_oid = newOid;
+    const newOid = await replaceStop(pos, sz, d.px);
     logger.info(
       `[Adopt] 🪜 ПОЛ #${pos.coin} поднят ${d.fromR.toFixed(2)}R → ${d.toR.toFixed(2)}R ` +
       `@ $${d.px.toPrecision(6)} (пик ${peakR.toFixed(2)}R) | oid=${newOid}`,

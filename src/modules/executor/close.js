@@ -78,7 +78,8 @@ export async function productionClose(signal, position, silent = false) {
   const posSide      = position.side || 'short';
   const closeLabel   = posSide === 'long' ? 'SELL' : 'BUY';
 
-  const holdMs = Date.now() - position.entry_time;
+  const closeStartedAt = Date.now();
+  const holdMs = closeStartedAt - position.entry_time;
   const holdHours = holdMs / 3_600_000;
 
   logger.info(
@@ -189,8 +190,27 @@ export async function productionClose(signal, position, silent = false) {
 
   return await finishProductionClose({
     signal, position, coin, posSide, closeLabel, holdMs, holdHours,
-    realFundingUsd, fill, silent,
+    realFundingUsd, fill, silent, closeStartedAt,
   });
+}
+
+// Допуск на расхождение часов бота и биржи.
+const CLOSE_CLOCK_SKEW_MS = 5_000;
+
+/** Круг сделки по филлам со всеми частичными закрытиями; null — филлы ещё не доехали. */
+async function roundTripFromFills(position, coin, closeStartedAt) {
+  try {
+    const fills = await fetchUserFills(position.entry_time - 60_000, { force: true });
+    const leg = findRoundTripForPosition(
+      position, fills.filter((f) => f.coin.toUpperCase() === coin.toUpperCase()),
+    );
+    // Старая нога с похожей ценой входа — не это закрытие.
+    const isThisClose = leg?.closedAt >= closeStartedAt - CLOSE_CLOCK_SKEW_MS;
+    return isThisClose && Number.isFinite(leg.pnl) && Number.isFinite(leg.fee) ? leg : null;
+  } catch (err) {
+    logger.debug(`[Executor] fills для PnL #${coin} недоступны: ${err.message}`);
+    return null;
+  }
 }
 
 /**
@@ -307,7 +327,7 @@ async function syncDbAfterExternalClose(position, coin, holdHours) {
  */
 async function finishProductionClose({
   signal, position, coin, posSide, closeLabel, holdMs, holdHours,
-  realFundingUsd, fill, silent,
+  realFundingUsd, fill, silent, closeStartedAt,
 }) {
   // ── 3. Slippage guard ────────────────────────
   const slip = checkSlippage(signal.price, fill.avgPx, closeLabel);
@@ -351,8 +371,14 @@ async function finishProductionClose({
   // Мейкер-выход платит 0.3 бп вместо 2 бп + слиппедж — если считать его по
   // тейкерской ставке, вся экономия от лимитки исчезнет в учёте.
   const exitFeeRate = fill.kind === 'limit' ? MAKER_FEE_RATE : FEE_RATE;
-  const { pricePnl, fundingPnl, totalFee, realizedPnl, fundingSource } =
-    calcPnl(position, fill.avgPx, holdHours, realFundingUsd, exitFeeRate);
+  // Оценка — от закрытого объёма, а не от size_usd: часть позы могла быть закрыта заранее.
+  const closedUsd = fill.totalSz > 0 ? fill.totalSz * position.entry_price : position.size_usd;
+  const estimate = calcPnl({ ...position, size_usd: closedUsd }, fill.avgPx, holdHours, realFundingUsd, exitFeeRate);
+  const { fundingPnl, fundingSource } = estimate;
+  const leg = await roundTripFromFills(position, coin, closeStartedAt);
+  const pricePnl = leg ? leg.pnl : estimate.pricePnl;
+  const totalFee = leg ? leg.fee : estimate.totalFee;
+  const realizedPnl = leg ? leg.pnl + fundingPnl - leg.fee : estimate.realizedPnl;
 
   // ── 5. Закрываем в БД ────────────────────────
   // MFE/MAE + hold_seconds для разбора выходов няньки.

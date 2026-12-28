@@ -24,7 +24,7 @@ import { formatHlPrice, MIN_ORDER_USD } from '../modules/executor/math.js';
 import { buildTpGrid, gridMinNotionalUsd } from '../modules/tpGrid.js';
 import { fetchUserFills } from '../modules/userFills.js';
 import { getLiveFills, fillKey } from '../core/fillFeed.js';
-import { isQuietHour } from '../core/ntfy.js';
+import { fireNtfy } from '../core/ntfy.js';
 import { getLastDailyRiskStatus, localDayKey } from '../modules/dailyRisk.js';
 import { HL_PRIORITY } from '../core/hlClient.js';
 import { atr } from '../modules/trendFollowAtr.js';
@@ -373,33 +373,7 @@ export function mergeFills(restFills, liveFills) {
  * в adoptSupervise.
  */
 export async function fireAdoptNtfy(title, message, tags, { urgent = false } = {}) {
-  const { url, token, priority: basePriority } = config.ntfy;
-  const topic = process.env.NTFY_TOPIC_ADOPT || config.ntfy.topic;
-  if (!url || !topic) return;
-  try {
-    const { default: https } = await import('node:https');
-    const { default: http } = await import('node:http');
-    const priority = urgent ? 5 : (isQuietHour() ? 1 : (basePriority ?? 3));
-    const body = JSON.stringify({ topic, title, message, priority, tags });
-    const u = new URL(`${url}/`);
-    const lib = u.protocol === 'https:' ? https : http;
-    const headers = {
-      'Content-Type': 'application/json',
-      'Content-Length': Buffer.byteLength(body),
-    };
-    if (token) headers['Authorization'] = `Bearer ${token}`;
-    await new Promise((resolve, reject) => {
-      const req = lib.request(
-        { hostname: u.hostname, port: u.port || (u.protocol === 'https:' ? 443 : 80), path: '/', method: 'POST', headers },
-        (res) => { res.resume(); res.on('end', resolve); },
-      );
-      req.on('error', reject);
-      req.write(body);
-      req.end();
-    });
-  } catch (err) {
-    logger.warn(`[Adopt] ntfy failed: ${err.message}`);
-  }
+  await fireNtfy({ topic: process.env.NTFY_TOPIC_ADOPT, title, message, tags, urgent });
 }
 
 /**
