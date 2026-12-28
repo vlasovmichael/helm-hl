@@ -12,8 +12,13 @@ logs() {
   $REMOTE "docker logs --tail 12 hl-paper-scanner 2>&1"
   echo "── ошибки за 300 строк ──"
   # Фильтр узкий намеренно: WARN тут штатный шум, а не повод отменять выкатку.
-  $REMOTE "docker logs --tail 300 hl-paper-scanner 2>&1" |
-    grep -iE "ERROR|crash|refus|EACCES|SQLITE" || echo "чисто"
+  local recent
+  recent=$($REMOTE "docker logs --tail 300 hl-paper-scanner 2>&1")
+  grep -iE "ERROR|crash|refus|EACCES|SQLITE" <<<"$recent" || echo "чисто"
+}
+
+running() {
+  $REMOTE "docker inspect -f '{{.State.Status}} {{.RestartCount}}' hl-paper-scanner"
 }
 
 if [[ "${1:-}" == "--check" ]]; then logs; exit 0; fi
@@ -37,5 +42,9 @@ echo "── лаба ──"; $REMOTE "$APP node scripts/lab.mjs pull" || echo 
 echo "── build ──"; $REMOTE "$APP docker compose build -q"
 echo "── up ──";    $REMOTE "$APP docker compose up -d --remove-orphans"
 
+before=$(running)
 sleep 25
 logs
+after=$(running)
+echo "── контейнер: $after ──"
+[[ "$after" == running* && "$after" == "$before" ]] || { echo "❌ контейнер не поднялся или перезапускается"; exit 1; }
